@@ -824,6 +824,8 @@ pub const Application = extern struct {
             .close_all_windows,
             .float_window,
             .toggle_visibility,
+            .set_badge,
+            .prompt_badge,
             .render_inspector,
             .renderer_health,
             .color_change,
