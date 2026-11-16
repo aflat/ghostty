@@ -23,7 +23,7 @@ pub fn completions(comptime os: std.Target.Os.Tag) []const u8 {
 
 fn comptimeGenerateBashCompletions(comptime os: std.Target.Os.Tag) []const u8 {
     comptime {
-        @setEvalBranchQuota(50000);
+        @setEvalBranchQuota(100000);
         var counter: std.Io.Writer.Discarding = .init(&.{});
         try writeBashCompletions(&counter.writer, os);
 
