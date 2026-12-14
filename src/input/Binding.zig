@@ -559,6 +559,16 @@ pub const Action = union(enum) {
     /// Open a new tab.
     new_tab,
 
+    /// Open a new tab nested under the current tab.
+    ///
+    /// Nested tabs are shown indented beneath their parent tab in the
+    /// vertical tab sidebar, where the parent can be expanded or collapsed
+    /// to show or hide them.
+    ///
+    /// This only has an effect on macOS when `macos-tabs-location` is set
+    /// to `left` or `right`. Otherwise the action isn't performed.
+    new_nested_tab,
+
     /// Go to the previous tab.
     previous_tab,
 
@@ -1487,6 +1497,7 @@ pub const Action = union(enum) {
             // come from. For example `new_window` needs to be sourced to
             // a surface so inheritance can be done correctly.
             .new_tab,
+            .new_nested_tab,
             .previous_tab,
             .next_tab,
             .last_tab,

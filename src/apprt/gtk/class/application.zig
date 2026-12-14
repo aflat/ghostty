@@ -826,6 +826,7 @@ pub const Application = extern struct {
             .toggle_visibility,
             .set_badge,
             .prompt_badge,
+            .new_nested_tab,
             .program_status,
             .render_inspector,
             .renderer_health,

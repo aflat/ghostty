@@ -5660,6 +5660,12 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             {},
         ),
 
+        .new_nested_tab => return try self.rt_app.performAction(
+            .{ .surface = self },
+            .new_nested_tab,
+            {},
+        ),
+
         .close_tab => |v| return try self.rt_app.performAction(
             .{ .surface = self },
             .close_tab,

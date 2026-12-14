@@ -287,6 +287,14 @@ enum TerminalSessionStore {
     private struct TabGroup: Codable {
         let selectedIndex: Int?
         let tabs: [TerminalRestorableState]
+
+        /// For each tab, the index in `tabs` of the tab it is nested under,
+        /// or nil for a top-level tab. Absent in sessions saved before
+        /// nested tabs existed.
+        var nestedParentIndexes: [Int?]?
+
+        /// For each tab, whether the tabs nested under it are hidden.
+        var nestedTabsCollapsed: [Bool]?
     }
 
     static func saveCurrentSession() {
@@ -295,7 +303,14 @@ enum TerminalSessionStore {
         let tabGroups = currentTabGroups().map { controllers in
             TabGroup(
                 selectedIndex: selectedIndex(in: controllers),
-                tabs: controllers.map { TerminalRestorableState(from: $0) })
+                tabs: controllers.map { TerminalRestorableState(from: $0) },
+                nestedParentIndexes: controllers.map { controller in
+                    guard let window = controller.window,
+                          let parent = TerminalController.nestedTabParent(of: window)
+                    else { return nil }
+                    return controllers.firstIndex { $0.window === parent }
+                },
+                nestedTabsCollapsed: controllers.map { $0.nestedTabsCollapsed })
         }
         guard !tabGroups.isEmpty else {
             removeManifest(at: manifestURL)
@@ -414,6 +429,16 @@ enum TerminalSessionStore {
                     previousWindow = newWindow
                 }
             }
+        }
+
+        // Nesting is restored once every tab has joined the tab group.
+        for (index, controller) in controllers.enumerated() {
+            if let parentIndex = group.nestedParentIndexes?[safe: index] ?? nil,
+               parentIndex != index,
+               controllers.indices.contains(parentIndex) {
+                controller.nestedTabParentWindow = controllers[parentIndex].window
+            }
+            controller.nestedTabsCollapsed = group.nestedTabsCollapsed?[safe: index] ?? false
         }
 
         let selectedController: TerminalController

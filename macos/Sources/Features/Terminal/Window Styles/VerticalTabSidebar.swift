@@ -53,6 +53,15 @@ struct VerticalTabSidebar: View {
     private let minWidth: CGFloat = 120
     private let maxWidth: CGFloat = 400
 
+    /// How far each level of nested tabs is indented.
+    private static let nestedTabIndent: CGFloat = 8
+
+    /// Vertical gap between tab rows.
+    private static let tabRowSpacing: CGFloat = 2
+
+    /// Width of the line drawn beside a nested tab.
+    private static let nestedTabLineWidth: CGFloat = 3
+
     init(
         tabColorEnabled: Bool,
         selectedBorderColor: Color,
@@ -89,7 +98,7 @@ struct VerticalTabSidebar: View {
             VStack(spacing: 0) {
                 // Tab list
                 ScrollView {
-                    VStack(spacing: 2) {
+                    VStack(spacing: Self.tabRowSpacing) {
                         ForEach(tabModel.tabs) { tab in
                             TabRow(
                                 title: tab.title,
@@ -103,6 +112,14 @@ struct VerticalTabSidebar: View {
                                 activity: tab.activity,
                                 bellOutlineColor: bellOutlineColor,
                                 bellOutlineWidth: bellOutlineWidth,
+                                hasNestedTabs: tab.hasNestedTabs,
+                                isCollapsed: tab.isCollapsed,
+                                onToggleCollapsed: {
+                                    toggleCollapsed(tab.window)
+                                },
+                                onNewNestedTab: {
+                                    createNestedTab(under: tab.window)
+                                },
                                 onSelect: {
                                     selectTab(tab.window)
                                 },
@@ -120,6 +137,25 @@ struct VerticalTabSidebar: View {
                                     refreshTabs()
                                 }
                             )
+                            // Nested tabs are indented one step per level,
+                            // with a colored line in the gutter for each
+                            // level, in the color of the tab that level is
+                            // nested under. The lines reach into the gap
+                            // between rows so that they join up along the
+                            // whole nested group.
+                            .padding(.leading, CGFloat(tab.depth) * Self.nestedTabIndent)
+                            .overlay(alignment: .leading) {
+                                ForEach(Array(tab.nestedLineColors.enumerated()), id: \.offset) { level, color in
+                                    Rectangle()
+                                        .fill(tabColorEnabled ? color : Color.accentColor)
+                                        .frame(width: Self.nestedTabLineWidth)
+                                        .padding(.vertical, -Self.tabRowSpacing / 2)
+                                        .padding(
+                                            .leading,
+                                            CGFloat(level + 1) * Self.nestedTabIndent - Self.nestedTabLineWidth)
+                                        .accessibilityHidden(true)
+                                }
+                            }
                             .onDrag {
                                 draggedWindow = tab.window
                                 return NSItemProvider(object: String(describing: tab.id) as NSString)
@@ -300,13 +336,28 @@ struct VerticalTabSidebar: View {
         let hasBell: Bool
         let activity: TerminalActivity
 
+        /// How many tabs this tab is nested under. Zero for a top-level tab.
+        let depth: Int
+        /// Whether any tabs are nested under this tab.
+        let hasNestedTabs: Bool
+        /// Whether the tabs nested under this tab are hidden.
+        let isCollapsed: Bool
+        /// Colors of the lines drawn beside this tab when it is nested, one
+        /// for each level from the outermost in. Each is the color of the
+        /// tab that level is nested under.
+        let nestedLineColors: [Color]
+
         init(
             window: NSWindow,
             controller: BaseTerminalController?,
             index: Int,
             isSelected: Bool,
             resolvedTitle: String,
-            colorIndex: Int
+            colorIndex: Int,
+            depth: Int = 0,
+            hasNestedTabs: Bool = false,
+            isCollapsed: Bool = false,
+            nestedLineColors: [Color] = []
         ) {
             self.window = window
             self.titleOverride = controller?.titleOverride
@@ -324,6 +375,10 @@ struct VerticalTabSidebar: View {
             self.title = self.titleOverride ?? resolvedTitle
             self.hasBell = controller?.bell ?? false
             self.activity = controller?.activity ?? .idle
+            self.depth = depth
+            self.hasNestedTabs = hasNestedTabs
+            self.isCollapsed = isCollapsed
+            self.nestedLineColors = nestedLineColors
         }
     }
 
@@ -515,6 +570,10 @@ struct VerticalTabSidebar: View {
         var activity: TerminalActivity = .idle
         let bellOutlineColor: Color
         let bellOutlineWidth: CGFloat
+        var hasNestedTabs: Bool = false
+        var isCollapsed: Bool = false
+        var onToggleCollapsed: () -> Void = {}
+        var onNewNestedTab: () -> Void = {}
         let onSelect: () -> Void
         let onClose: () -> Void
         let onRename: () -> Void
@@ -539,6 +598,21 @@ struct VerticalTabSidebar: View {
 
         var body: some View {
             HStack(spacing: 6) {
+                // Twisty that shows or hides the tabs nested under this one.
+                if hasNestedTabs {
+                    Button(action: onToggleCollapsed) {
+                        Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(.secondary)
+                            .frame(width: 12)
+                            .frame(maxHeight: .infinity)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(isCollapsed ? "Show Nested Tabs" : "Hide Nested Tabs")
+                    .accessibilityLabel(isCollapsed ? "Show Nested Tabs" : "Hide Nested Tabs")
+                }
+
                 // Activity reported by the tab's programs, such as a working
                 // agent. It leads the row so it stays put when the close
                 // button appears on hover.
@@ -629,6 +703,15 @@ struct VerticalTabSidebar: View {
                     }
                 }
                 Divider()
+                Button("New Nested Tab") {
+                    onNewNestedTab()
+                }
+                if hasNestedTabs {
+                    Button(isCollapsed ? "Show Nested Tabs" : "Hide Nested Tabs") {
+                        onToggleCollapsed()
+                    }
+                }
+                Divider()
                 Button("Close Tab") {
                     onClose()
                 }
@@ -671,25 +754,67 @@ struct VerticalTabSidebar: View {
             if hasLivingMissingWindow { return }
         }
 
-        // Build the tab data with current titles
-        let newTabs = windows.enumerated().map { index, win in
-            let controller = win.windowController as? BaseTerminalController
-            let resolvedTitle = resolveTitle(for: win, controller: controller)
-            let colorIndex = tabModel.colorIndex(for: win)
+        // The selected tab is always shown, so expand whatever it is nested
+        // under. Tab navigation keybinds can select a tab that was hidden.
+        if let selectedWindow {
+            var ancestor = TerminalController.nestedTabParent(of: selectedWindow)
+            var remaining = windows.count
+            while let window = ancestor, remaining > 0 {
+                (window.windowController as? TerminalController)?.nestedTabsCollapsed = false
+                ancestor = TerminalController.nestedTabParent(of: window)
+                remaining -= 1
+            }
+        }
 
-            return TabData(
+        // Assign generated colors in tab order before building the rows, so
+        // a nested tab can look up the color of the tab it is nested under.
+        for win in windows {
+            _ = tabModel.colorIndex(for: win)
+        }
+
+        // Build the tab data with current titles. Rows are listed with each
+        // tab followed by the tabs nested under it, skipping the ones hidden
+        // inside a collapsed tab.
+        var newTabs: [TabData] = []
+        var dataByWindow: [ObjectIdentifier: TabData] = [:]
+        let parents = Set(windows.compactMap {
+            TerminalController.nestedTabParent(of: $0).map(ObjectIdentifier.init)
+        })
+        for win in TerminalController.nestedTabOrder(of: windows) {
+            let parent = TerminalController.nestedTabParent(of: win)
+            let parentData = parent.flatMap { dataByWindow[ObjectIdentifier($0)] }
+
+            // A nested tab whose parent has no row is hidden: the parent is
+            // collapsed, or is itself hidden.
+            if parent != nil, parentData == nil || parentData?.isCollapsed == true {
+                continue
+            }
+
+            let controller = win.windowController as? BaseTerminalController
+            let data = TabData(
                 window: win,
                 controller: controller,
-                index: index,
+                index: windows.firstIndex(of: win) ?? 0,
                 isSelected: win == selectedWindow,
-                resolvedTitle: resolvedTitle,
-                colorIndex: colorIndex
+                resolvedTitle: resolveTitle(for: win, controller: controller),
+                colorIndex: tabModel.colorIndex(for: win),
+                depth: parentData.map { $0.depth + 1 } ?? 0,
+                hasNestedTabs: parents.contains(ObjectIdentifier(win)),
+                isCollapsed: (controller as? TerminalController)?.nestedTabsCollapsed ?? false,
+                nestedLineColors: parentData.map { $0.nestedLineColors + [$0.color] } ?? []
             )
+            dataByWindow[data.id] = data
+            newTabs.append(data)
         }
 
         let changed = newTabs.count != tabModel.tabs.count ||
             zip(newTabs, tabModel.tabs).contains { new, old in
                 new.id != old.id ||
+                new.index != old.index ||
+                new.depth != old.depth ||
+                new.hasNestedTabs != old.hasNestedTabs ||
+                new.isCollapsed != old.isCollapsed ||
+                new.nestedLineColors != old.nestedLineColors ||
                 new.isSelected != old.isSelected ||
                 new.title != old.title ||
                 new.hasCustomTitle != old.hasCustomTitle ||
@@ -723,6 +848,9 @@ struct VerticalTabSidebar: View {
         guard sourceWindow !== targetWindow else { return }
         guard let tabGroup = sourceWindow.tabGroup ?? targetWindow.tabGroup else { return }
 
+        // A tab can't be moved in among the tabs nested under itself.
+        guard !TerminalController.isNestedTab(targetWindow, under: sourceWindow) else { return }
+
         let windows = tabGroup.windows
         guard let sourceIndex = windows.firstIndex(of: sourceWindow),
               let targetIndex = windows.firstIndex(of: targetWindow),
@@ -731,17 +859,69 @@ struct VerticalTabSidebar: View {
         let selectedWindow = tabGroup.selectedWindow
         let ordering: NSWindow.OrderingMode = targetIndex < sourceIndex ? .below : .above
 
+        // The dragged tab joins the level of the tab it is dropped on, which
+        // is how a tab is moved into or out of a nested group.
+        let newParent = TerminalController.nestedTabParent(of: targetWindow)
+
         NSAnimationContext.beginGrouping()
         NSAnimationContext.current.duration = 0
 
         tabGroup.removeWindow(sourceWindow)
         targetWindow.addTabbedWindowSafely(sourceWindow, ordered: ordering)
+        (sourceWindow.windowController as? TerminalController)?.nestedTabParentWindow = newParent
+        restoreNestedTabOrder(in: tabGroup)
         (selectedWindow ?? sourceWindow).makeKey()
 
         NSAnimationContext.endGrouping()
 
         refreshTabs()
         windowController?.postVerticalTabsDidChange()
+    }
+
+    /// Reorder the native tabs so each tab is followed by the tabs nested
+    /// under it. The sidebar always lists tabs that way, and keeping the
+    /// native order the same keeps tab navigation and the `⌘1`-style
+    /// shortcuts in step with what the sidebar shows.
+    private func restoreNestedTabOrder(in tabGroup: NSWindowTabGroup) {
+        let desired = TerminalController.nestedTabOrder(of: tabGroup.windows)
+        guard desired.count > 1 else { return }
+
+        for (previous, window) in zip(desired, desired.dropFirst()) {
+            let windows = tabGroup.windows
+            guard let previousIndex = windows.firstIndex(of: previous),
+                  let index = windows.firstIndex(of: window),
+                  index != previousIndex + 1 else { continue }
+
+            tabGroup.removeWindow(window)
+            previous.addTabbedWindowSafely(window, ordered: .above)
+        }
+    }
+
+    private func toggleCollapsed(_ window: NSWindow) {
+        guard let controller = window.windowController as? TerminalController else { return }
+        controller.nestedTabsCollapsed.toggle()
+
+        // The selected tab is always shown, so when it is about to be hidden
+        // the selection moves to the tab being collapsed.
+        if controller.nestedTabsCollapsed,
+           let selected = window.tabGroup?.selectedWindow,
+           TerminalController.isNestedTab(selected, under: window) {
+            window.makeKeyAndOrderFront(nil)
+        }
+
+        refreshTabs()
+        windowController?.postVerticalTabsDidChange()
+    }
+
+    private func createNestedTab(under window: NSWindow) {
+        guard let controller = window.windowController as? BaseTerminalController,
+              let surface = controller.focusedSurface?.surface else { return }
+        controller.ghostty.newNestedTab(surface: surface)
+
+        // Refresh after a short delay
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            refreshTabs()
+        }
     }
 
     private func closeTab(_ window: NSWindow) {

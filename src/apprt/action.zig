@@ -381,6 +381,11 @@ pub const Action = union(Key) {
     /// Set the application window theme for this session.
     set_window_theme: WindowTheme,
 
+    /// Open a new tab nested under the tab of the target surface. Nested
+    /// tabs are only supported by app runtimes with a vertical tab sidebar;
+    /// others should report the action as not performed.
+    new_nested_tab,
+
     /// Sync with: ghostty_action_tag_e
     pub const Key = enum(c_int) {
         quit,
@@ -458,6 +463,7 @@ pub const Action = union(Key) {
         move_tab_to_new_window,
         resize_window,
         set_window_theme,
+        new_nested_tab,
 
         test "ghostty.h Action.Key" {
             try lib.checkGhosttyHEnum(Key, "GHOSTTY_ACTION_");
