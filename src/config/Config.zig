@@ -7436,13 +7436,17 @@ pub const Keybinds = struct {
                 .{ .select_all = {} },
             );
 
-            // Undo/redo
+            // Nested tabs. This is performable so that the key still reaches
+            // the terminal when nested tabs aren't available, which is
+            // whenever the vertical tab sidebar isn't in use.
             try self.set.putFlags(
                 alloc,
                 .{ .key = .{ .unicode = 't' }, .mods = .{ .super = true, .shift = true } },
-                .{ .undo = {} },
+                .{ .new_nested_tab = {} },
                 .{ .performable = true },
             );
+
+            // Undo/redo
             try self.set.putFlags(
                 alloc,
                 .{ .key = .{ .unicode = 'z' }, .mods = .{ .super = true } },

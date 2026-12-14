@@ -428,6 +428,12 @@ fn actionCommands(action: Action.Key) []const Command {
             .description = i18n.N_("Open a new tab."),
         }},
 
+        .new_nested_tab => comptime &.{.{
+            .action = .new_nested_tab,
+            .title = i18n.N_("New Nested Tab"),
+            .description = i18n.N_("Open a new tab nested under the current tab."),
+        }},
+
         .move_tab => comptime &.{
             .{
                 .action = .{ .move_tab = -1 },

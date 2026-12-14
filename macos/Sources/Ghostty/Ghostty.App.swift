@@ -196,6 +196,13 @@ extension Ghostty {
             }
         }
 
+        func newNestedTab(surface: ghostty_surface_t) {
+            let action = "new_nested_tab"
+            if !ghostty_surface_binding_action(surface, action, UInt(action.lengthOfBytes(using: .utf8))) {
+                logger.warning("action failed action=\(action, privacy: .public)")
+            }
+        }
+
         func newWindow(surface: ghostty_surface_t) {
             let action = "new_window"
             if !ghostty_surface_binding_action(surface, action, UInt(action.lengthOfBytes(using: .utf8))) {
@@ -648,6 +655,9 @@ extension Ghostty {
 
             case GHOSTTY_ACTION_NEW_TAB:
                 newTab(app, target: target)
+
+            case GHOSTTY_ACTION_NEW_NESTED_TAB:
+                return newNestedTab(app, target: target)
 
             case GHOSTTY_ACTION_NEW_SPLIT:
                 newSplit(app, target: target, direction: action.action.new_split)
@@ -2056,6 +2066,43 @@ extension Ghostty {
                     assertionFailure()
                     return false
                 }
+            }
+        }
+
+        /// Open a tab nested under the target surface's tab. Nested tabs only
+        /// exist in the vertical tab sidebar, so this reports the action as
+        /// not performed for any other tab location.
+        private static func newNestedTab(
+            _ app: ghostty_app_t,
+            target: ghostty_target_s) -> Bool {
+            switch target.tag {
+            case GHOSTTY_TARGET_APP:
+                return false
+
+            case GHOSTTY_TARGET_SURFACE:
+                guard let surface = target.target.surface else { return false }
+                guard let surfaceView = self.surfaceView(from: surface) else { return false }
+                guard let appState = self.appState(fromView: surfaceView) else { return false }
+                guard appState.config.windowDecorations else { return false }
+                switch appState.config.macosTabsLocation {
+                case .left, .right: break
+                case .native, .hidden: return false
+                }
+
+                guard let window = surfaceView.window,
+                      window.windowController is TerminalController else { return false }
+
+                let config = SurfaceConfiguration(
+                    from: ghostty_surface_inherited_config(surface, GHOSTTY_SURFACE_CONTEXT_TAB))
+                return TerminalController.newTab(
+                    appState,
+                    from: window,
+                    withBaseConfig: config,
+                    nested: true) != nil
+
+            default:
+                assertionFailure()
+                return false
             }
         }
 

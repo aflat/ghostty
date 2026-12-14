@@ -50,6 +50,15 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     /// attaches this controller's window to the native tab group.
     private weak var verticalTabsParentWindow: NSWindow?
 
+    /// The tab this tab is nested under in the vertical tab sidebar, or nil
+    /// for a top-level tab. A parent that is no longer in this tab's tab
+    /// group is ignored, so the tab is then shown at the top level.
+    weak var nestedTabParentWindow: NSWindow?
+
+    /// Whether the tabs nested under this tab are hidden in the vertical tab
+    /// sidebar.
+    var nestedTabsCollapsed: Bool = false
+
     /// Shared model for the vertical tab sidebar. Native macOS tabs swap the whole
     /// window content view, so each tab has its own SwiftUI sidebar instance. Sharing
     /// the model keeps the sidebar stable when switching to a newly created tab.
@@ -589,10 +598,84 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         return result
     }
 
+    /// The tab the given tab is nested under, if that tab is still in the
+    /// same tab group.
+    static func nestedTabParent(of window: NSWindow) -> NSWindow? {
+        guard let controller = window.windowController as? TerminalController,
+              let parent = controller.nestedTabParentWindow,
+              parent !== window,
+              let tabGroup = window.tabGroup,
+              tabGroup.windows.contains(parent) else { return nil }
+        return parent
+    }
+
+    /// Whether `window` is nested under `ancestor` at any depth.
+    static func isNestedTab(_ window: NSWindow, under ancestor: NSWindow) -> Bool {
+        var current = nestedTabParent(of: window)
+        // The bound guards against a parent cycle.
+        var remaining = window.tabGroup?.windows.count ?? 0
+        while let candidate = current, remaining > 0 {
+            if candidate === ancestor { return true }
+            current = nestedTabParent(of: candidate)
+            remaining -= 1
+        }
+        return false
+    }
+
+    /// The top-level tab that the given tab is nested under, or the tab
+    /// itself if it is top-level.
+    static func nestedTabRoot(of window: NSWindow) -> NSWindow {
+        var root = window
+        var remaining = window.tabGroup?.windows.count ?? 0
+        while let parent = nestedTabParent(of: root), remaining > 0 {
+            root = parent
+            remaining -= 1
+        }
+        return root
+    }
+
+    /// The last tab in the tab group that is nested under the given tab, or
+    /// the tab itself if nothing is. A new tab added after this one lands
+    /// after the whole nested group.
+    static func lastNestedTab(under window: NSWindow) -> NSWindow {
+        guard let windows = window.tabGroup?.windows else { return window }
+        return windows.last { isNestedTab($0, under: window) } ?? window
+    }
+
+    /// The tabs of a tab group in the order the vertical tab sidebar shows
+    /// them: each tab is followed by the tabs nested under it.
+    static func nestedTabOrder(of windows: [NSWindow]) -> [NSWindow] {
+        var children: [ObjectIdentifier: [NSWindow]] = [:]
+        var roots: [NSWindow] = []
+        for window in windows {
+            if let parent = nestedTabParent(of: window), windows.contains(parent) {
+                children[ObjectIdentifier(parent), default: []].append(window)
+            } else {
+                roots.append(window)
+            }
+        }
+
+        var result: [NSWindow] = []
+        var visited = Set<ObjectIdentifier>()
+        func visit(_ window: NSWindow) {
+            guard visited.insert(ObjectIdentifier(window)).inserted else { return }
+            result.append(window)
+            for child in children[ObjectIdentifier(window)] ?? [] {
+                visit(child)
+            }
+        }
+        roots.forEach(visit)
+
+        // Tabs only reachable through a parent cycle still have to be listed.
+        windows.forEach(visit)
+        return result
+    }
+
     static func newTab(
         _ ghostty: Ghostty.App,
         from parent: NSWindow? = nil,
-        withBaseConfig baseConfig: Ghostty.SurfaceConfiguration? = nil
+        withBaseConfig baseConfig: Ghostty.SurfaceConfiguration? = nil,
+        nested: Bool = false
     ) -> TerminalController? {
         // Making sure that we're dealing with a TerminalController. If not,
         // then we just create a new window.
@@ -640,7 +723,17 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         if window.tabbingMode != .disallowed {
             let tabCreated: Bool
             // Add the window to the tab group and show it.
-            switch ghostty.config.windowNewTabPosition {
+            switch nested ? "nested" : ghostty.config.windowNewTabPosition {
+            case "nested":
+                // A nested tab goes after the tabs already nested under its
+                // parent, which is expanded so the new tab is visible.
+                tabCreated = lastNestedTab(under: parent)
+                    .addTabbedWindowSafely(window, ordered: .above)
+                if tabCreated {
+                    controller.nestedTabParentWindow = parent
+                    parentController.nestedTabsCollapsed = false
+                }
+
             case "end":
                 // If we already have a tab group and we want the new tab to open at the end,
                 // then we use the last window in the tab group as the parent.
@@ -652,7 +745,10 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
             case "current": fallthrough
             default:
-                tabCreated = parent.addTabbedWindowSafely(window, ordered: .above)
+                // Skip past the nested group the parent belongs to, so the
+                // new top-level tab doesn't land in the middle of it.
+                tabCreated = lastNestedTab(under: nestedTabRoot(of: parent))
+                    .addTabbedWindowSafely(window, ordered: .above)
             }
             if tabCreated {
                 // We set the selectedWindow early here because we want the next window
@@ -717,7 +813,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
                     _ = TerminalController.newTab(
                         ghostty,
                         from: parent,
-                        withBaseConfig: baseConfig)
+                        withBaseConfig: baseConfig,
+                        nested: nested)
                 }
             }
         }
@@ -1440,6 +1537,13 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     override func windowWillClose(_ notification: Notification) {
         super.windowWillClose(notification)
         cancelPendingInitialPresentation()
+
+        // Tabs nested under this one move up to this tab's own parent.
+        if let window {
+            for controller in Self.all where controller.nestedTabParentWindow === window {
+                controller.nestedTabParentWindow = nestedTabParentWindow
+            }
+        }
         self.relabelTabs()
 
         // If we remove a window, we reset the cascade point to the key window so that
